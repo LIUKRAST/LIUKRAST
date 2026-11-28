@@ -17,23 +17,50 @@ on:
         default: 'liukrast'
         required: false
         type: string
+      # Where to publish. Each target also needs its token/ID: if one is missing it is skipped with a warning.
+      # The GitHub release is always made.
+      curseforge:
+        description: "Publish on CurseForge"
+        default: true
+        required: false
+        type: boolean
+      modrinth:
+        description: "Publish on Modrinth"
+        default: true
+        required: false
+        type: boolean
+      maven:
+        description: "Upload to maven.liukrast.net"
+        default: true
+        required: false
+        type: boolean
+      discord:
+        description: "Announce on Discord"
+        default: true
+        required: false
+        type: boolean
     secrets:
+      # All optional: a target without its secrets is skipped
       MODRINTH_TOKEN:
-        required: true
+        required: false
       CURSEFORGE_TOKEN:
-        required: true
+        required: false
       SSH_HOST:
-        required: true
+        required: false
       SSH_KEY:
-        required: true
+        required: false
       DISCORD_WEBHOOK:
-        required: true
+        required: false
       # Set by ci-secrets on the VPS: the member who publishes, and the Discord roles they ping
       SSH_USER:
         required: false
       DISCORD_ROLE:
         required: false
       DISCORD_MAJOR_ROLE:
+        required: false
+      DISCORD_NAME:
+        required: false
+      DISCORD_AVATAR:
         required: false
 
 jobs:
@@ -86,6 +113,34 @@ jobs:
             echo "EOF_DEPS"
           } >> $GITHUB_OUTPUT
 
+      - name: Choose targets
+        id: targets
+        env:
+          WANT_CURSEFORGE: ${{ inputs.curseforge }}
+          WANT_MODRINTH: ${{ inputs.modrinth }}
+          WANT_MAVEN: ${{ inputs.maven }}
+          WANT_DISCORD: ${{ inputs.discord }}
+          HAS_CURSEFORGE: ${{ secrets.CURSEFORGE_TOKEN != '' && steps.get_props.outputs.curse_id != '' }}
+          HAS_MODRINTH: ${{ secrets.MODRINTH_TOKEN != '' && steps.get_props.outputs.modrinth_id != '' }}
+          HAS_MAVEN: ${{ secrets.SSH_HOST != '' && secrets.SSH_KEY != '' }}
+          HAS_DISCORD: ${{ secrets.DISCORD_WEBHOOK != '' }}
+        run: |
+          # target <name> <wanted> <configured> <what is missing>
+          target() {
+            if [ "$2" != "true" ]; then
+              echo "$1: off"; echo "$1=false" >> $GITHUB_OUTPUT
+            elif [ "$3" != "true" ]; then
+              echo "::warning title=$1 skipped::$1 is ticked but $4 is missing"
+              echo "$1=false" >> $GITHUB_OUTPUT
+            else
+              echo "$1: on"; echo "$1=true" >> $GITHUB_OUTPUT
+            fi
+          }
+          target curseforge "$WANT_CURSEFORGE" "$HAS_CURSEFORGE" "the CURSEFORGE_TOKEN secret or curse_id in gradle.properties"
+          target modrinth   "$WANT_MODRINTH"   "$HAS_MODRINTH"   "the MODRINTH_TOKEN secret or modrinth_id in gradle.properties"
+          target maven      "$WANT_MAVEN"      "$HAS_MAVEN"      "the SSH_HOST/SSH_KEY secrets"
+          target discord    "$WANT_DISCORD"    "$HAS_DISCORD"    "the DISCORD_WEBHOOK secret"
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -118,41 +173,51 @@ jobs:
           # and doesn't contain "-dev", "-sources", or "-javadoc".
           files: build/libs/!(*-@(dev|sources|javadoc)).jar
             
-          modrinth-id: ${{ steps.get_props.outputs.modrinth_id }}
-          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
-          
-          curseforge-id: ${{ steps.get_props.outputs.curse_id }}
-          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+          # A platform with an empty token is skipped by mc-publish
+          modrinth-id: ${{ steps.targets.outputs.modrinth == 'true' && steps.get_props.outputs.modrinth_id || '' }}
+          modrinth-token: ${{ steps.targets.outputs.modrinth == 'true' && secrets.MODRINTH_TOKEN || '' }}
+
+          curseforge-id: ${{ steps.targets.outputs.curseforge == 'true' && steps.get_props.outputs.curse_id || '' }}
+          curseforge-token: ${{ steps.targets.outputs.curseforge == 'true' && secrets.CURSEFORGE_TOKEN || '' }}
           
           github-token: ${{ secrets.GITHUB_TOKEN }}
           java: ${{ steps.get_props.outputs.java_version }}
 
       - name: Setup Python
+        if: steps.targets.outputs.maven == 'true' || steps.targets.outputs.discord == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.x'
 
       - name: Install Python Deps
+        if: steps.targets.outputs.maven == 'true' || steps.targets.outputs.discord == 'true'
         run: pip install paramiko requests
 
       - name: SSH and Upload Maven
+        if: steps.targets.outputs.maven == 'true'
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER || inputs.ssh_user }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          curl -fsSL -o publish_maven.py https://raw.githubusercontent.com/LIUKRAST/LIUKRAST/refs/heads/main/util/maven_upload.py
+          python publish_maven.py
+
+      - name: Announce on Discord
+        if: steps.targets.outputs.discord == 'true'
+        env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           DISCORD_ROLE: ${{ secrets.DISCORD_ROLE }}
           DISCORD_MAJOR_ROLE: ${{ secrets.DISCORD_MAJOR_ROLE }}
+          DISCORD_NAME: ${{ secrets.DISCORD_NAME }}
+          DISCORD_AVATAR: ${{ secrets.DISCORD_AVATAR }}
           MOD_NAME: ${{ steps.get_props.outputs.name }}
           MOD_VERSION: ${{ steps.get_props.outputs.version }}
-          CURSE_ID: ${{ steps.get_props.outputs.curse_id }}
-          MOD_ID: ${{ steps.get_props.outputs.id }}
-          # Passing these new props to Python just in case your script needs them later
-          MC_VERSION: ${{ steps.get_props.outputs.minecraft_version }}
-          LOADER: ${{ steps.get_props.outputs.mod_loader }}
-          CURSEFORGE_URL: ${{ steps.publish.outputs.curseforge-url }}
           MAJOR_VERSION: ${{ inputs.major_release }}
-          MODRINTH_URL: https://modrinth.com/mod/${{steps.publish.outputs.modrinth-id}}/version/${{steps.publish.outputs.modrinth-version}}
+          # Empty when that target was skipped: its link is left out of the embed
+          CURSEFORGE_URL: ${{ steps.targets.outputs.curseforge == 'true' && steps.publish.outputs.curseforge-url || '' }}
+          MODRINTH_URL: ${{ steps.targets.outputs.modrinth == 'true' && format('https://modrinth.com/mod/{0}/version/{1}', steps.publish.outputs.modrinth-id, steps.publish.outputs.modrinth-version) || '' }}
+          MAVEN_PUBLISHED: ${{ steps.targets.outputs.maven }}
         run: |
-          curl -o publish_maven.py https://raw.githubusercontent.com/LIUKRAST/LIUKRAST/refs/heads/main/util/maven_upload.py
-          python publish_maven.py
+          curl -fsSL -o discord_release.py https://raw.githubusercontent.com/LIUKRAST/LIUKRAST/refs/heads/main/util/discord_release.py
+          python discord_release.py

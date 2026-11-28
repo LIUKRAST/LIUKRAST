@@ -6,9 +6,6 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 import paramiko
-import requests
-import json
-from datetime import datetime
 
 host = os.getenv('SSH_HOST')
 user = os.getenv('SSH_USER') or 'liukrast'
@@ -20,85 +17,6 @@ CHECKSUMS = ("md5", "sha1", "sha256", "sha512")
 
 local_repo_root = "repo"
 remote_maven_root = "/var/www/maven"
-
-
-def get_cfwidget_data(path, mod_id):
-    url = f"https://api.cfwidget.com/minecraft/{path}/{mod_id}"
-    try:
-        r = requests.get(url, timeout=5)
-        if r.status_code == 200:
-            return r.json()
-    except Exception as e:
-        print(f"⚠️ CFWidget error: {e}")
-    return {}
-
-def role_mention(env_name, default_id):
-    role = (os.getenv(env_name) or "").strip() or default_id
-    return "" if role.lower() == "none" else f"<@&{role}>"
-
-
-def discordBroadcast(maven_url):
-    webhook = os.getenv("DISCORD_WEBHOOK")
-    name = os.getenv("MOD_NAME")
-    version = os.getenv("MOD_VERSION")
-    curse_id = os.getenv("CURSE_ID")
-
-    is_major = os.getenv('MAJOR_VERSION', 'false').lower() == 'true'
-
-    cf_data = get_cfwidget_data("mc-mods", curse_id)
-    cf_url = os.getenv("CURSEFORGE_URL")
-    cf_icon = cf_data.get("thumbnail", "")
-
-    # Role IDs to ping; empty = liukrast's Discord roles, "none" = no ping
-    roles = [role_mention("DISCORD_ROLE", "1495906919880327359")]
-    if is_major:
-        roles.append(role_mention("DISCORD_MAJOR_ROLE", "1371083417336414219"))
-    roles = [r for r in roles if r]
-    content_tag = f"-# {' '.join(roles)}" if roles else ""
-
-    changelog = ""
-    if os.path.exists("changelog.md"):
-        with open("changelog.md", "r", encoding="utf-8") as f:
-            changelog = f.read()
-
-    payload = {
-        "content": content_tag,
-        "embeds": [
-            {
-                "title": f"{name} • v{version}",
-                "url": cf_url,
-                "color": 7049700,
-                "description": (
-                    f"**Minecraft Version:** `{mc_version}`\n\n"
-                    f"<:clipboard:1483827195662303302> **Changelog:**\n"
-                    f"{changelog[:3000]}"
-                ),
-                "fields": [
-                    {
-                        "name":"Download",
-                        "value": (
-                            f"<:curseforge:1467573317970952332> [CurseForge]({cf_url})\n"
-                            f"<:modrinth:1467573288321548485> [Modrinth]({os.getenv('MODRINTH_URL')})"
-                        ),
-                        "inline": True
-                    },
-                    {
-                        "name":"Developer stuff",
-                        "value": f"<:maven:1467633150753505320> [Maven](https://maven.liukrast.net/{maven_url})",
-                        "inline": True
-                    }
-                ],
-                "footer": {
-                    "text": f"{name} • Automatic Release System"
-                },
-                "timestamp": datetime.utcnow().isoformat() + "Z"
-            }
-        ]
-    }
-
-    response = requests.post(webhook, json=payload)
-    if response.status_code != 204:
-        print(f"⚠️ Discord webhook failed: {response.status_code} {response.text}")
 
 
 def load_private_key(text):
@@ -254,7 +172,6 @@ try:
 
     ssh.close()
 
-    discordBroadcast(relative_path)
 
 except Exception as e:
     sys.exit(f"Error: {e}")

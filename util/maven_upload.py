@@ -1,4 +1,5 @@
 import hashlib
+import json
 import io
 import os
 import re
@@ -118,6 +119,18 @@ def merge_metadata(sftp, local_artifact_dir, remote_artifact_dir, group, artifac
     print(f"{artifact}: {METADATA_FILE} merged, {len(remote_versions)} remote + {len(local_versions)} local -> {len(versions)} versions")
 
 
+def write_release_info(sftp, remote_artifact_dir, props, version):
+    """release.json next to maven-metadata.xml: lets mod-stats on the VPS find this mod on CurseForge/Modrinth."""
+    info = {
+        "mod_id": props.get("mod_id", ""), "name": props.get("mod_name", ""),
+        "curse_id": props.get("curse_id", ""), "modrinth_id": props.get("modrinth_id", ""),
+        "minecraft_version": props.get("minecraft_version", ""), "version": version,
+        "date": time.strftime("%Y-%m-%d", time.gmtime()),
+    }
+    with sftp.open(f"{remote_artifact_dir}/release.json", "w") as f:
+        f.write(json.dumps(info, indent=2) + "\n")
+
+
 def set_output(name, value):
     target = os.getenv("GITHUB_OUTPUT")
     if target:
@@ -168,6 +181,7 @@ def main():
                 print(f"Uploaded: {relative}")
         merge_metadata(sftp, os.path.join(local_repo_root, group_path, artifact),
                        f"{remote_maven_root}/{group_path}/{artifact}", group_id, artifact, version)
+        write_release_info(sftp, f"{remote_maven_root}/{group_path}/{artifact}", props, version)
         published.append(relative_version_dir)
     sftp.close()
 

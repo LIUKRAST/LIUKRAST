@@ -79,99 +79,111 @@ def write_remote(sftp, path, data):
             f.write(hashlib.new(algorithm, data).hexdigest())
 
 
-def merge_metadata(sftp, local_artifact_dir, remote_artifact_dir, group, artifact):
+def find_artifacts(group_path, version):
+    """Every artifact of this release: repo/<group>/<artifact>/<version>/ (one per loader in a multiloader project)."""
+    base = os.path.join(local_repo_root, group_path)
+    if not os.path.isdir(base):
+        return []
+    return sorted(a for a in os.listdir(base) if os.path.isdir(os.path.join(base, a, version)))
+
+
+def other_groups(version):
+    """Where Gradle published instead, to explain a wrong group."""
+    found = []
+    for root, dirs, _ in os.walk(local_repo_root):
+        if version in dirs:
+            found.append(os.path.relpath(os.path.dirname(root), local_repo_root).replace("\\", "/"))
+    return sorted(set(found))
+
+
+def ensure_remote_dir(sftp, path):
+    current = ""
+    for folder in path.strip("/").split("/"):
+        current = f"/{folder}" if not current else f"{current}/{folder}"
+        try:
+            sftp.stat(current)
+        except FileNotFoundError:
+            sftp.mkdir(current)
+
+
+def merge_metadata(sftp, local_artifact_dir, remote_artifact_dir, group, artifact, version):
     local_path = os.path.join(local_artifact_dir, METADATA_FILE)
-    with open(local_path, "rb") as f:
-        local_versions = read_versions(f.read())
+    local_versions = [version]
+    if os.path.isfile(local_path):
+        with open(local_path, "rb") as f:
+            local_versions = read_versions(f.read()) or [version]
     remote_versions = read_versions(read_remote(sftp, f"{remote_artifact_dir}/{METADATA_FILE}"))
     versions = sorted(set(remote_versions) | set(local_versions), key=version_key)
     write_remote(sftp, f"{remote_artifact_dir}/{METADATA_FILE}", build_metadata(group, artifact, versions))
-    print(f"Merged {METADATA_FILE}: {len(remote_versions)} remote + {len(local_versions)} local -> {len(versions)} versions")
+    print(f"{artifact}: {METADATA_FILE} merged, {len(remote_versions)} remote + {len(local_versions)} local -> {len(versions)} versions")
 
 
-def is_metadata_file(name):
-    return name == METADATA_FILE or any(name == f"{METADATA_FILE}.{algorithm}" for algorithm in CHECKSUMS)
+def set_output(name, value):
+    target = os.getenv("GITHUB_OUTPUT")
+    if target:
+        with open(target, "a", encoding="utf-8") as f:
+            f.write(f"{name}={value}\n")
 
 
-if not host or not private_key:
-    sys.exit("Missing required environment variables: SSH_HOST and SSH_KEY.")
+def main():
+    if not host or not private_key:
+        sys.exit("Missing required environment variables: SSH_HOST and SSH_KEY.")
 
-props = {}
-try:
-    with open("gradle.properties", "r", encoding="utf-8", errors="ignore") as f:
-        for line in f:
-            if "=" in line and not line.strip().startswith("#"):
-                key, val = line.strip().split("=", 1)
-                props[key.strip()] = val.strip()
-except FileNotFoundError:
-    sys.exit("gradle.properties not found.")
+    props = {}
+    try:
+        with open("gradle.properties", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if "=" in line and not line.strip().startswith("#"):
+                    key, val = line.strip().split("=", 1)
+                    props[key.strip()] = val.strip()
+    except FileNotFoundError:
+        sys.exit("gradle.properties not found.")
 
-try:
-    group_id = props.get('mod_group_id')
-    mod_id = props['mod_id']
-    mc_version = props['minecraft_version']
-    version = props['mod_version']
-    
-    artifact_id = f"{mod_id}-{mc_version}"
-    relative_path = os.path.join(group_id.replace('.', '/'), artifact_id, version)
-    relative_path = relative_path.replace('\\', '/')
+    group_id = props.get("mod_group_id", "")
+    version = props.get("mod_version", "")
+    if not group_id or not version:
+        sys.exit("gradle.properties needs mod_group_id and mod_version.")
+    group_path = group_id.replace(".", "/")
 
-    
-    local_dir = os.path.join(local_repo_root, relative_path)
-    remote_dir = f"{remote_maven_root}/{relative_path}"
-
-    if not os.path.exists(local_dir):
-        sys.exit(f"Local artifacts not found at {local_dir}")
+    artifacts = find_artifacts(group_path, version)
+    if not artifacts:
+        elsewhere = other_groups(version)
+        hint = f" Gradle published it under {', '.join(elsewhere)}: set group = mod_group_id in the build." if elsewhere else \
+            " Check that the build publishes to the repo/ folder of the project (see the README, point 4.2)."
+        sys.exit(f"No artifact of version {version} found in {local_repo_root}/{group_path}.{hint}")
 
     ssh = connect()
     sftp = ssh.open_sftp()
-
-    current_path = ""
-    for folder in remote_dir.strip("/").split("/"):
-        current_path = f"/{folder}" if not current_path else f"{current_path}/{folder}"
-        try:
-            sftp.stat(current_path)
-        except FileNotFoundError:
-            sftp.mkdir(current_path)
-
-    for root, dirs, files in os.walk(local_repo_root):
-        for file in files:
-            if is_metadata_file(file):
-                continue
-            local_file = os.path.join(root, file)
-    
-            relative = os.path.relpath(local_file, local_repo_root)
-            remote_file = f"{remote_maven_root}/{relative}".replace("\\", "/")
-    
-            remote_folder = os.path.dirname(remote_file)
-    
-            # create remote dirs
-            current = ""
-            for folder in remote_folder.strip("/").split("/"):
-                current = f"/{folder}" if not current else f"{current}/{folder}"
-                try:
-                    sftp.stat(current)
-                except FileNotFoundError:
-                    sftp.mkdir(current)
-    
-            sftp.put(local_file, remote_file)
-            print(f"Uploaded: {relative}")
-
-    artifact_relative = os.path.dirname(relative_path)
-    merge_metadata(sftp, os.path.join(local_repo_root, artifact_relative), f"{remote_maven_root}/{artifact_relative}", group_id, artifact_id)
-
+    published = []
+    for artifact in artifacts:
+        relative_version_dir = f"{group_path}/{artifact}/{version}"
+        local_version_dir = os.path.join(local_repo_root, group_path, artifact, version)
+        for root, _, files in os.walk(local_version_dir):
+            for file in files:
+                local_file = os.path.join(root, file)
+                relative = os.path.relpath(local_file, local_repo_root).replace("\\", "/")
+                remote_file = f"{remote_maven_root}/{relative}"
+                ensure_remote_dir(sftp, os.path.dirname(remote_file))
+                sftp.put(local_file, remote_file)
+                print(f"Uploaded: {relative}")
+        merge_metadata(sftp, os.path.join(local_repo_root, group_path, artifact),
+                       f"{remote_maven_root}/{group_path}/{artifact}", group_id, artifact, version)
+        published.append(relative_version_dir)
     sftp.close()
 
-    cmd = "/usr/local/bin/maven-reload"
-    _, stdout, stderr = ssh.exec_command(cmd)
-
+    _, stdout, stderr = ssh.exec_command("/usr/local/bin/maven-reload")
     print(stdout.read().decode().strip())
     print(stderr.read().decode().strip())
     if stdout.channel.recv_exit_status() != 0:
-        print("⚠️ Maven frontend reload failed, run it manually on the server.")
-
+        print("Maven frontend reload failed, run maven-reload on the server.")
     ssh.close()
 
+    # For the Discord announcement: group/artifact/version of everything uploaded
+    set_output("artifacts", ",".join(published))
 
-except Exception as e:
-    sys.exit(f"Error: {e}")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        sys.exit(f"Error: {e}")

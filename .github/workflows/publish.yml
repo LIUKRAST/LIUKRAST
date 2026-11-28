@@ -4,8 +4,8 @@ on:
   workflow_call:
     inputs:
       java_version:
-        description: "Java Version"
-        default: '21'
+        description: "Java version; empty = java_version in gradle.properties, else guessed from minecraft_version"
+        default: ''
         required: false
         type: string
       major_release:
@@ -72,46 +72,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      # Loaders (one project, or fabric/ forge/ neoforge/ subprojects), Java version, names and dependencies
       - name: Get Properties
-        id: get_props
+        id: props
+        env:
+          INPUT_JAVA: ${{ inputs.java_version }}
         run: |
-          # Robust property extraction function
-          function prop {
-              grep "^[[:space:]]*$1=" gradle.properties | cut -d'=' -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
-          }
-
-
-          NAME=$(prop 'mod_name')
-          ID=$(prop 'mod_id')
-          VERSION=$(prop 'mod_version')
-          
-          # New Extractions
-          MC_VERSION=$(prop 'minecraft_version')
-          LOADER=$(prop 'mod_loader')
-
-          CURSE_ID=$(prop 'curse_id')
-          MODRINTH_ID=$(prop 'modrinth_id')
-          JAVA_VERSION=$(prop 'java_version')
-
-          echo "name=$NAME" >> $GITHUB_OUTPUT
-          echo "id=$ID" >> $GITHUB_OUTPUT
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "minecraft_version=$MC_VERSION" >> $GITHUB_OUTPUT
-          echo "mod_loader=$LOADER" >> $GITHUB_OUTPUT
-          echo "curse_id=$CURSE_ID" >> $GITHUB_OUTPUT
-          echo "modrinth_id=$MODRINTH_ID" >> $GITHUB_OUTPUT
-          echo "java_version=$JAVA_VERSION" >> $GITHUB_OUTPUT
-
-          # Dependencies shown on CurseForge/Modrinth, from gradle.properties:
-          #   publish_dependencies=id(type){modrinth:ID}{curseforge:slug}, ...
-          # (mc-publish can't read NeoForge's type="required" in neoforge.mods.toml)
-          DEPS=$(prop 'publish_dependencies' | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' || true)
-          echo "Dependencies:"; echo "${DEPS:-  (none declared, mc-publish falls back to the metadata file)}"
-          {
-            echo "dependencies<<EOF_DEPS"
-            echo "$DEPS"
-            echo "EOF_DEPS"
-          } >> $GITHUB_OUTPUT
+          curl -fsSL -o release_props.py https://raw.githubusercontent.com/LIUKRAST/LIUKRAST/refs/heads/main/util/release_props.py
+          python release_props.py
 
       - name: Choose targets
         id: targets
@@ -120,8 +93,8 @@ jobs:
           WANT_MODRINTH: ${{ inputs.modrinth }}
           WANT_MAVEN: ${{ inputs.maven }}
           WANT_DISCORD: ${{ inputs.discord }}
-          HAS_CURSEFORGE: ${{ secrets.CURSEFORGE_TOKEN != '' && steps.get_props.outputs.curse_id != '' }}
-          HAS_MODRINTH: ${{ secrets.MODRINTH_TOKEN != '' && steps.get_props.outputs.modrinth_id != '' }}
+          HAS_CURSEFORGE: ${{ secrets.CURSEFORGE_TOKEN != '' && steps.props.outputs.curse_id != '' }}
+          HAS_MODRINTH: ${{ secrets.MODRINTH_TOKEN != '' && steps.props.outputs.modrinth_id != '' }}
           HAS_MAVEN: ${{ secrets.SSH_HOST != '' && secrets.SSH_KEY != '' }}
           HAS_DISCORD: ${{ secrets.DISCORD_WEBHOOK != '' }}
         run: |
@@ -145,7 +118,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: ${{ inputs.java_version }}
+          java-version: ${{ steps.props.outputs.java_version }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
@@ -156,44 +129,78 @@ jobs:
       - name: Build and Generate Repo
         run: ./gradlew build publish
 
-      - name: Publish to Portals
-        id: publish
+      - name: Publish Fabric
+        id: publish_fabric
+        if: contains(format(' {0} ', steps.props.outputs.loaders), ' fabric ')
         uses: Kir-Antipov/mc-publish@v3.3
         with:
-          version: ${{ steps.get_props.outputs.version }}
-          name: '${{ steps.get_props.outputs.name }} [${{ steps.get_props.outputs.version }}]'
+          name: ${{ steps.props.outputs.fabric_name }}
+          version: ${{ steps.props.outputs.fabric_version }}
           changelog-file: changelog.md
-          
-          # Dynamic values from gradle.properties
-          loaders: ${{ steps.get_props.outputs.mod_loader }}
-          game-versions: ${{ steps.get_props.outputs.minecraft_version }}
-          dependencies: ${{ steps.get_props.outputs.dependencies }}
-          
-          # Specifies which files to upload. Assumes your built jar is in build/libs
-          # and doesn't contain "-dev", "-sources", or "-javadoc".
-          files: build/libs/!(*-@(dev|sources|javadoc)).jar
-            
+          loaders: fabric
+          game-versions: ${{ steps.props.outputs.game_versions }}
+          dependencies: ${{ steps.props.outputs.fabric_dependencies }}
+          files: ${{ steps.props.outputs.fabric_files }}
+          java: ${{ steps.props.outputs.java_version }}
           # A platform with an empty token is skipped by mc-publish
-          modrinth-id: ${{ steps.targets.outputs.modrinth == 'true' && steps.get_props.outputs.modrinth_id || '' }}
+          modrinth-id: ${{ steps.targets.outputs.modrinth == 'true' && steps.props.outputs.modrinth_id || '' }}
           modrinth-token: ${{ steps.targets.outputs.modrinth == 'true' && secrets.MODRINTH_TOKEN || '' }}
-
-          curseforge-id: ${{ steps.targets.outputs.curseforge == 'true' && steps.get_props.outputs.curse_id || '' }}
+          curseforge-id: ${{ steps.targets.outputs.curseforge == 'true' && steps.props.outputs.curse_id || '' }}
           curseforge-token: ${{ steps.targets.outputs.curseforge == 'true' && secrets.CURSEFORGE_TOKEN || '' }}
-          
+          # One GitHub release per mod_version, with the jars of every loader
+          github-tag: ${{ steps.props.outputs.version }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          java: ${{ steps.get_props.outputs.java_version }}
 
-      - name: Setup Python
-        if: steps.targets.outputs.maven == 'true' || steps.targets.outputs.discord == 'true'
-        uses: actions/setup-python@v5
+      - name: Publish Forge
+        id: publish_forge
+        if: contains(format(' {0} ', steps.props.outputs.loaders), ' forge ')
+        uses: Kir-Antipov/mc-publish@v3.3
         with:
-          python-version: '3.x'
+          name: ${{ steps.props.outputs.forge_name }}
+          version: ${{ steps.props.outputs.forge_version }}
+          changelog-file: changelog.md
+          loaders: forge
+          game-versions: ${{ steps.props.outputs.game_versions }}
+          dependencies: ${{ steps.props.outputs.forge_dependencies }}
+          files: ${{ steps.props.outputs.forge_files }}
+          java: ${{ steps.props.outputs.java_version }}
+          # A platform with an empty token is skipped by mc-publish
+          modrinth-id: ${{ steps.targets.outputs.modrinth == 'true' && steps.props.outputs.modrinth_id || '' }}
+          modrinth-token: ${{ steps.targets.outputs.modrinth == 'true' && secrets.MODRINTH_TOKEN || '' }}
+          curseforge-id: ${{ steps.targets.outputs.curseforge == 'true' && steps.props.outputs.curse_id || '' }}
+          curseforge-token: ${{ steps.targets.outputs.curseforge == 'true' && secrets.CURSEFORGE_TOKEN || '' }}
+          # One GitHub release per mod_version, with the jars of every loader
+          github-tag: ${{ steps.props.outputs.version }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish NeoForge
+        id: publish_neoforge
+        if: contains(format(' {0} ', steps.props.outputs.loaders), ' neoforge ')
+        uses: Kir-Antipov/mc-publish@v3.3
+        with:
+          name: ${{ steps.props.outputs.neoforge_name }}
+          version: ${{ steps.props.outputs.neoforge_version }}
+          changelog-file: changelog.md
+          loaders: neoforge
+          game-versions: ${{ steps.props.outputs.game_versions }}
+          dependencies: ${{ steps.props.outputs.neoforge_dependencies }}
+          files: ${{ steps.props.outputs.neoforge_files }}
+          java: ${{ steps.props.outputs.java_version }}
+          # A platform with an empty token is skipped by mc-publish
+          modrinth-id: ${{ steps.targets.outputs.modrinth == 'true' && steps.props.outputs.modrinth_id || '' }}
+          modrinth-token: ${{ steps.targets.outputs.modrinth == 'true' && secrets.MODRINTH_TOKEN || '' }}
+          curseforge-id: ${{ steps.targets.outputs.curseforge == 'true' && steps.props.outputs.curse_id || '' }}
+          curseforge-token: ${{ steps.targets.outputs.curseforge == 'true' && secrets.CURSEFORGE_TOKEN || '' }}
+          # One GitHub release per mod_version, with the jars of every loader
+          github-tag: ${{ steps.props.outputs.version }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Python Deps
         if: steps.targets.outputs.maven == 'true' || steps.targets.outputs.discord == 'true'
         run: pip install paramiko requests
 
       - name: SSH and Upload Maven
+        id: maven
         if: steps.targets.outputs.maven == 'true'
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -211,13 +218,17 @@ jobs:
           DISCORD_MAJOR_ROLE: ${{ secrets.DISCORD_MAJOR_ROLE }}
           DISCORD_NAME: ${{ secrets.DISCORD_NAME }}
           DISCORD_AVATAR: ${{ secrets.DISCORD_AVATAR }}
-          MOD_NAME: ${{ steps.get_props.outputs.name }}
-          MOD_VERSION: ${{ steps.get_props.outputs.version }}
+          MOD_NAME: ${{ steps.props.outputs.name }}
+          MOD_VERSION: ${{ steps.props.outputs.version }}
           MAJOR_VERSION: ${{ inputs.major_release }}
-          # Empty when that target was skipped: its link is left out of the embed
-          CURSEFORGE_URL: ${{ steps.targets.outputs.curseforge == 'true' && steps.publish.outputs.curseforge-url || '' }}
-          MODRINTH_URL: ${{ steps.targets.outputs.modrinth == 'true' && format('https://modrinth.com/mod/{0}/version/{1}', steps.publish.outputs.modrinth-id, steps.publish.outputs.modrinth-version) || '' }}
-          MAVEN_PUBLISHED: ${{ steps.targets.outputs.maven }}
+          # Links of what was actually published; a skipped target leaves them empty
+          CURSEFORGE_URL_FABRIC: ${{ steps.publish_fabric.outputs.curseforge-url || '' }}
+          MODRINTH_URL_FABRIC: ${{ steps.publish_fabric.outputs.modrinth-version != '' && format('https://modrinth.com/mod/{0}/version/{1}', steps.publish_fabric.outputs.modrinth-id, steps.publish_fabric.outputs.modrinth-version) || '' }}
+          CURSEFORGE_URL_FORGE: ${{ steps.publish_forge.outputs.curseforge-url || '' }}
+          MODRINTH_URL_FORGE: ${{ steps.publish_forge.outputs.modrinth-version != '' && format('https://modrinth.com/mod/{0}/version/{1}', steps.publish_forge.outputs.modrinth-id, steps.publish_forge.outputs.modrinth-version) || '' }}
+          CURSEFORGE_URL_NEOFORGE: ${{ steps.publish_neoforge.outputs.curseforge-url || '' }}
+          MODRINTH_URL_NEOFORGE: ${{ steps.publish_neoforge.outputs.modrinth-version != '' && format('https://modrinth.com/mod/{0}/version/{1}', steps.publish_neoforge.outputs.modrinth-id, steps.publish_neoforge.outputs.modrinth-version) || '' }}
+          MAVEN_ARTIFACTS: ${{ steps.maven.outputs.artifacts }}
         run: |
           curl -fsSL -o discord_release.py https://raw.githubusercontent.com/LIUKRAST/LIUKRAST/refs/heads/main/util/discord_release.py
           python discord_release.py

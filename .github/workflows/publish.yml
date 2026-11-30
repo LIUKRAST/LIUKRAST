@@ -149,6 +149,8 @@ jobs:
           curseforge-token: ${{ steps.targets.outputs.curseforge == 'true' && secrets.CURSEFORGE_TOKEN || '' }}
           # One GitHub release per mod_version, with the jars of every loader
           github-tag: ${{ steps.props.outputs.version }}
+          # The tag is created on the commit that was built, not on the head of the default branch
+          github-commitish: ${{ github.sha }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish Forge
@@ -171,6 +173,8 @@ jobs:
           curseforge-token: ${{ steps.targets.outputs.curseforge == 'true' && secrets.CURSEFORGE_TOKEN || '' }}
           # One GitHub release per mod_version, with the jars of every loader
           github-tag: ${{ steps.props.outputs.version }}
+          # The tag is created on the commit that was built, not on the head of the default branch
+          github-commitish: ${{ github.sha }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish NeoForge
@@ -193,6 +197,8 @@ jobs:
           curseforge-token: ${{ steps.targets.outputs.curseforge == 'true' && secrets.CURSEFORGE_TOKEN || '' }}
           # One GitHub release per mod_version, with the jars of every loader
           github-tag: ${{ steps.props.outputs.version }}
+          # The tag is created on the commit that was built, not on the head of the default branch
+          github-commitish: ${{ github.sha }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Python Deps

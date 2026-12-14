@@ -3,6 +3,7 @@
 Writes step outputs to $GITHUB_OUTPUT (or prints them when it is not set):
 
     name, id, version, minecraft_version, curse_id, modrinth_id
+    tag                the GitHub release tag: mod_version plus release_tag_suffix
     java_version       INPUT_JAVA (the workflow input) > java_version > guessed from minecraft_version
     loaders            the loaders to publish, space separated: fabric, forge and/or neoforge
     multi              true when the project has one subproject per loader (fabric/, forge/, neoforge/)
@@ -16,6 +17,8 @@ Options in gradle.properties:
     publish_loaders=fabric,neoforge     publish only these (default: every loader found)
     publish_game_versions=1.21,1.21.1   more Minecraft versions on CurseForge/Modrinth
     publish_dependencies_fabric=...     dependencies for one loader only
+    release_tag_suffix=-1.20.1          added to the GitHub tag only, for a branch that releases the same
+                                        mod_version as another branch (another Minecraft version)
 """
 import os
 import re
@@ -86,7 +89,8 @@ def collect(props, input_java=""):
     version = props.get("mod_version", "")
     mc_version = props.get("minecraft_version", "")
     out.update(
-        name=name, id=props.get("mod_id", ""), version=version, minecraft_version=mc_version,
+        name=name, id=props.get("mod_id", ""), version=version, tag=version + props.get("release_tag_suffix", ""),
+        minecraft_version=mc_version,
         curse_id=props.get("curse_id", ""), modrinth_id=props.get("modrinth_id", ""),
     )
     out["java_version"] = (input_java or "").strip() or props.get("java_version", "") or guess_java(mc_version)
